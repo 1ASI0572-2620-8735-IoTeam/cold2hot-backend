@@ -143,6 +143,14 @@ const swaggerDocument = {
       post: { summary: 'Consolidar reporte de auditoría inmutable (US05)', parameters: orderIdParam, responses: { 201: { description: 'Reporte consolidado' }, 409: { description: 'Ya consolidado' } } }
     },
     '/{orderId}': { get: { summary: 'Detalle del envío', parameters: orderIdParam, responses: { 200: { description: 'Envío' }, 404: { description: 'No encontrado' } } } },
+    '/{orderId}/status': {
+      patch: {
+        summary: 'Cambiar estado: IN_TRANSIT cuando la SmartBox confirma la carga, CANCELLED para anular un envío pendiente',
+        parameters: orderIdParam,
+        requestBody: json({ type: 'object', required: ['status'], properties: { status: { type: 'string', enum: ['IN_TRANSIT', 'CANCELLED'] } } }),
+        responses: { 200: { description: 'Estado actualizado' }, 400: { description: 'Estado inválido' }, 404: { description: 'No encontrado' }, 409: { description: 'Transición no permitida' } }
+      }
+    },
     '/{orderId}/evidence': {
       post: {
         summary: 'Subir foto de evidencia: marca DELIVERED y libera la SmartBox (US08)',
@@ -253,7 +261,8 @@ app.post('/', h(async (req, res) => {
   // 2. Guardar el envío (la base garantiza un solo envío en curso por caja)
   let order;
   try {
-    order = await repo.create({ customerName, deliveryAddress, smartBoxId, operatorId, operatorName: operatorName || operatorId, thermalProfile: profile, status: 'IN_TRANSIT' });
+    // Nace "Pendiente" (US03): pasa a IN_TRANSIT cuando la SmartBox confirma que se cargó y se bloqueó
+    order = await repo.create({ customerName, deliveryAddress, smartBoxId, operatorId, operatorName: operatorName || operatorId, thermalProfile: profile, status: 'CREATED' });
   } catch (e) {
     if (e.code === 'BOX_BUSY') return res.status(409).json({ error: 'La SmartBox ya tiene un envío en curso' });
     throw e;
@@ -356,6 +365,30 @@ app.post('/audits/:orderId', h(async (req, res) => {
   const saved = await repo.saveAudit(report);
   if (!saved) return res.status(409).json({ error: 'El reporte ya fue consolidado y es inmutable', report: await repo.audit(order.orderId) });
   res.status(201).json(saved);
+}));
+
+// Transiciones de estado: la caja confirma la carga (CREATED -> IN_TRANSIT) o el administrador
+// cancela un envío que aún no salió (CREATED -> CANCELLED).
+const TRANSITIONS = { IN_TRANSIT: ['CREATED'], CANCELLED: ['CREATED'] };
+
+app.patch('/:orderId/status', h(async (req, res) => {
+  const orderId = normId(req.params.orderId);
+  const order = await repo.find(orderId);
+  if (!order) return res.status(404).json({ error: 'Envío no encontrado' });
+  const { status } = req.body || {};
+  if (!TRANSITIONS[status]) return res.status(400).json({ error: 'status debe ser IN_TRANSIT o CANCELLED' });
+  if (order.status === status) return res.json(order);
+  const updated = await repo.setStatus(orderId, TRANSITIONS[status], status);
+  if (!updated) return res.status(409).json({ error: `No se puede pasar de ${order.status} a ${status}` });
+
+  if (status === 'CANCELLED') {
+    // Liberar la caja y avisarle al ESP32 (si ya recibió el despacho, apaga la Peltier)
+    await Promise.all([
+      call(`${CONTAINER_URL}/smartboxes/${encodeURIComponent(order.smartBoxId)}/status`, { method: 'PATCH', body: { status: 'AVAILABLE' } }),
+      call(`${CONTAINER_URL}/smartboxes/${encodeURIComponent(order.smartBoxId)}/commands`, { method: 'POST', body: { command: 'cancelar', source: 'orders-service' } })
+    ]);
+  }
+  res.json(updated);
 }));
 
 app.get('/:orderId', h(async (req, res) => {

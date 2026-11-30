@@ -95,6 +95,28 @@ module.exports = {
     return { smartBox: clone(box), alert: clone(alert) };
   },
 
+  /** Abre (o renueva) una alerta del dispositivo; una sola abierta por caja y tipo. */
+  async raiseAlert({ boxId, type, severity, message }) {
+    const box = findBox(boxId);
+    if (!box) return null;
+    const timestamp = new Date().toISOString();
+    let alert = db.alerts.find((a) => a.boxId === box.boxId && a.type === type && !a.resolved);
+    if (alert) {
+      alert.timestamp = timestamp;
+    } else {
+      alert = { alertId: `ALT-${type}-${Date.now()}`, type, severity, boxId: box.boxId, message, resolved: false, timestamp };
+      db.alerts.push(alert);
+    }
+    save();
+    return clone(alert);
+  },
+
+  /** Cierra las alertas abiertas de ese tipo (p. ej. el sensor volvió a responder). */
+  async closeAlerts(boxId, type) {
+    for (const a of db.alerts) if (a.boxId === boxId && a.type === type && !a.resolved) a.resolved = true;
+    save();
+  },
+
   async alerts() {
     return clone(db.alerts);
   },

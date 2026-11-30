@@ -128,6 +128,12 @@ module.exports = {
     throw new Error('No se pudo asignar un ID de envío');
   },
 
+  /** Cambia el estado si el envío está en uno de `from`. Devuelve null si no aplica. */
+  async setStatus(orderId, from, to) {
+    const upd = await pool.query('update orders set status = $3 where order_id = $1 and status = any($2) returning order_id', [orderId, from, to]);
+    return upd.rows.length ? this.find(orderId) : null;
+  },
+
   async deliveredInMonth(month) {
     const { rows } = await pool.query(
       `${SELECT(false)} where o.status = 'DELIVERED' and to_char(coalesce(o.delivered_at, o.created_at) at time zone 'UTC', 'YYYY-MM') = $1`,

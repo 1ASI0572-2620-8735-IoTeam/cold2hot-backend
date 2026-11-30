@@ -77,6 +77,15 @@ module.exports = {
     return view(order);
   },
 
+  /** Cambia el estado si el envío está en uno de `from`. Devuelve null si no aplica. */
+  async setStatus(orderId, from, to) {
+    const o = db.orders.find((x) => x.orderId === orderId);
+    if (!o || !from.includes(o.status)) return null;
+    o.status = to;
+    save();
+    return view(o);
+  },
+
   async deliveredInMonth(month) {
     return db.orders.filter((o) => o.status === 'DELIVERED' && (o.deliveredAt || o.createdAt).startsWith(month)).map((o) => view(o));
   },

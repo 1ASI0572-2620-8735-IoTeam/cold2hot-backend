@@ -36,7 +36,7 @@ Una vez levantado:
 La suite usa el runner nativo de Node (`node:test`), sin dependencias adicionales (Node 20 o superior).
 
 ```bash
-npm test          # unitarias + integración (54 pruebas)
+npm test          # unitarias + integración (58 pruebas)
 npm run test:unit # solo reglas de negocio puras
 ```
 
@@ -57,7 +57,19 @@ Permiten manejar la SmartBox por internet, sin Bluetooth (por ejemplo, desde el 
 | `GET /smartboxes/{boxId}/live` | App / web | Último estado reportado y `online` (sincronizó en los últimos 15 s). |
 
 - Al crear un envío, el `orders-service` encola `despacho` con el OTP emitido: la caja enciende la Peltier y espera ese OTP en la entrega.
-- Las órdenes viven en memoria y caducan (2 min; el despacho, 15 min) para que un desbloqueo no se ejecute tarde. Un reinicio del servicio las descarta.
+- Las órdenes viven en memoria y caducan (2 min; el despacho, 60 min) para que un desbloqueo no se ejecute tarde. Un reinicio del servicio las descarta.
+
+### Ciclo del envío con la caja
+
+| Paso | Estado del envío | Qué pasa |
+| :--- | :--- | :--- |
+| El administrador crea el envío (US03) | `CREATED` (Pendiente) | Se emite el OTP y se encola `despacho` para el ESP32: la Peltier se enciende. |
+| La caja detecta tapa cerrada + paquete y se bloquea | `IN_TRANSIT` | El `container-service` lo ve en la sincronización y avisa al `orders-service`. |
+| El repartidor ingresa el OTP (US07) | `IN_TRANSIT` | Se valida en el backend y la orden `otp` llega a la caja por Bluetooth o internet. |
+| Foto de evidencia (US08) | `DELIVERED` | La caja queda `AVAILABLE`. |
+| Cancelación de un envío pendiente | `CANCELLED` | `PATCH /orders/{id}/status`: libera la caja y le envía `cancelar`. |
+
+La sincronización también guarda la última señal de la caja (una vez por minuto) y abre la alerta `SENSOR_FAULT` si el DS18B20 deja de responder (US14).
 - La caja vuelve a validar el OTP y, con un pedido en ruta, ignora `despacho` y `cancelar`: solo se abre con el código correcto.
 
 ---

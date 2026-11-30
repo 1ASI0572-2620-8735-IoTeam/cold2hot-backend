@@ -24,6 +24,7 @@ const alert = (r) => ({
   severity: r.severity,
   boxId: r.box_id,
   batteryLevel: num(r.battery_level),
+  ...(r.message ? { message: r.message } : {}),
   resolved: r.resolved,
   timestamp: iso(r.last_seen_at),
   ...(r.resolved_at ? { resolvedAt: iso(r.resolved_at) } : {})
@@ -140,6 +141,22 @@ module.exports = {
       }
       return { smartBox: b, alert: a };
     });
+  },
+
+  /** Abre (o renueva) una alerta del dispositivo; una sola abierta por caja y tipo. */
+  async raiseAlert({ boxId, type, severity, message }) {
+    const { rows } = await pool.query(
+      `insert into container_alerts (alert_id, box_id, type, severity, message) values ($1, $2, $3, $4, $5)
+       on conflict (box_id, type) where not resolved do update set last_seen_at = now()
+       returning *`,
+      [`ALT-${type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`, boxId, type, severity, message]
+    );
+    return alert(rows[0]);
+  },
+
+  /** Cierra las alertas abiertas de ese tipo (p. ej. el sensor volvió a responder). */
+  async closeAlerts(boxId, type) {
+    await pool.query('update container_alerts set resolved = true, resolved_at = now() where box_id = $1 and type = $2 and not resolved', [boxId, type]);
   },
 
   async alerts() {
