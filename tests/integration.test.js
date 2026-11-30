@@ -194,6 +194,49 @@ describe('Container Service: inventario y batería (US13, US14)', () => {
   });
 });
 
+describe('Órdenes remotas al ESP32 y estado en vivo', () => {
+  let boxId;
+
+  before(async () => {
+    const box = await api('POST', '/api/v1/containers/smartboxes', { body: { serialNumber: `SN-${uid()}`, macAddress: randomMac(), maxWeightKg: 10 } });
+    boxId = box.data.boxId;
+  });
+
+  test('valida la orden y la caja', async () => {
+    assert.equal((await api('POST', `/api/v1/containers/smartboxes/${boxId}/commands`, { body: { command: 'reboot' } })).status, 400);
+    assert.equal((await api('POST', `/api/v1/containers/smartboxes/${boxId}/commands`, { body: {} })).status, 400);
+    assert.equal((await api('POST', '/api/v1/containers/smartboxes/NO-EXISTE/commands', { body: { command: 'estado' } })).status, 404);
+    assert.equal((await api('GET', '/api/v1/containers/smartboxes/NO-EXISTE/live')).status, 404);
+    assert.equal((await api('POST', '/api/v1/containers/devices/sync', { body: {} })).status, 400);
+    assert.equal((await api('POST', '/api/v1/containers/devices/sync', { body: { boxId: 'NO-EXISTE' } })).status, 404);
+  });
+
+  test('la app encola, el ESP32 la recoge al sincronizar y la caja queda en línea', async () => {
+    const before = await api('GET', `/api/v1/containers/smartboxes/${boxId}/live`);
+    assert.equal(before.data.online, false);
+
+    const queued = await api('POST', `/api/v1/containers/smartboxes/${boxId}/commands`, { body: { command: 'Peltier FRIO 0' } });
+    assert.equal(queued.status, 201);
+    assert.equal(queued.data.command, 'peltier frio 0');
+    assert.equal(queued.data.status, 'PENDING');
+
+    const state = { temperature: 22.4, lidOpen: false, packagePresent: false, locked: false, state: 'libre', peltier: 'off' };
+    const sync = await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state } });
+    assert.equal(sync.status, 200);
+    assert.deepEqual(sync.data, { commandId: queued.data.commandId, command: 'peltier frio 0' });
+
+    const empty = await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state } });
+    assert.deepEqual(empty.data, { commandId: null, command: null });
+
+    const live = await api('GET', `/api/v1/containers/smartboxes/${boxId}/live`);
+    assert.equal(live.data.online, true);
+    assert.deepEqual(live.data.state, state);
+
+    const history = await api('GET', `/api/v1/containers/smartboxes/${boxId}/commands`);
+    assert.equal(history.data[0].status, 'DELIVERED');
+  });
+});
+
 describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03, US04, US05, US07, US09, US16, US17)', () => {
   let boxId;
   let orderId;
@@ -240,6 +283,15 @@ describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03
 
     const box = await api('GET', `/api/v1/containers/smartboxes/${boxId}`);
     assert.equal(box.data.status, 'IN_TRANSIT');
+  });
+
+  test('al crear el envío se encola el despacho para el ESP32 con el OTP emitido', async () => {
+    const { data } = await api('GET', `/api/v1/containers/smartboxes/${boxId}/commands`);
+    const dispatch = data.find((c) => c.command.startsWith('despacho '));
+    assert.ok(dispatch, 'debe existir una orden de despacho');
+    assert.equal(dispatch.command, `despacho calor 65 ${otp} ${orderId}`);
+    assert.equal(dispatch.source, 'orders-service');
+    assert.equal(dispatch.status, 'PENDING');
   });
 
   test('US03: no permite un segundo envío con la misma caja', async () => {

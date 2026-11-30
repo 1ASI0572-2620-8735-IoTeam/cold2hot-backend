@@ -192,6 +192,16 @@ const custodyStatus = (order, alerts = []) => {
   return 'VERIFIED';
 };
 
+// Orden "despacho" del firmware: temperatura objetivo al centro del rango, dentro de lo que admite
+// la caja (frío 0-20 °C, calor 35-75 °C).
+const FIRMWARE_RANGES = { COLD: [0, 20], HOT: [35, 75] };
+const dispatchCommand = (profile, otpCode, orderId) => {
+  const [lo, hi] = FIRMWARE_RANGES[profile.type];
+  const mid = (profile.minTemperature + profile.maxTemperature) / 2;
+  const setpoint = Math.round(Math.min(hi, Math.max(lo, mid)));
+  return `despacho ${profile.type === 'HOT' ? 'calor' : 'frio'} ${setpoint} ${otpCode} ${normId(orderId)}`;
+};
+
 const validDate = (d) => !d || (/^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d)));
 
 // Endpoints (las rutas fijas van ANTES de /:orderId)
@@ -255,6 +265,14 @@ app.post('/', h(async (req, res) => {
     call(`${TELEMETRY_URL}/thermal-profiles`, { method: 'POST', body: { orderId: order.orderId, smartBoxId, ...profile } }),
     call(`${SECURITY_URL}/otp`, { method: 'POST', body: { orderId: order.orderId, smartBoxId } })
   ]);
+
+  // 4. Enviar el despacho al ESP32 de la caja: enciende la Peltier y guarda el OTP para la entrega
+  if (otp.ok) {
+    await call(`${CONTAINER_URL}/smartboxes/${encodeURIComponent(smartBoxId)}/commands`, {
+      method: 'POST',
+      body: { command: dispatchCommand(profile, otp.data.code, order.orderId), source: 'orders-service' }
+    });
+  }
 
   res.status(201).json({
     ...order,
