@@ -271,6 +271,23 @@ describe('Ciclo del envío y estado del dispositivo (US03, US14)', () => {
     assert.ok(commands.includes('cancelar'));
   });
 
+  test('si la caja reporta "libre" con un envío pendiente, se le reenvía el despacho', async () => {
+    const boxId = await newBox();
+    const created = await api('POST', '/api/v1/orders', {
+      body: { customerName: 'Reenvío', deliveryAddress: 'Calle 3', smartBoxId: boxId, operatorId: 'OP-1', thermalProfile: { type: 'HOT' } }
+    });
+    const expected = `despacho calor 65 ${created.data.otp.code} ${created.data.orderId}`;
+    const first = await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { state: 'libre', temperature: 25 } } });
+    assert.equal(first.data.command, expected);
+    // la caja se reinició (o el servicio perdió la orden) y vuelve a reportar "libre"
+    await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { state: 'libre', temperature: 25 } } });
+    const again = await eventually(async () => {
+      const r = await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { state: 'libre', temperature: 25 } } });
+      return r.data.command;
+    });
+    assert.equal(again, expected);
+  });
+
   test('US14: si el DS18B20 deja de responder se abre una alerta SENSOR_FAULT y se cierra al volver', async () => {
     const boxId = await newBox();
     await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { temperature: null } } });
