@@ -63,8 +63,9 @@ Permiten manejar la SmartBox por internet, sin Bluetooth (por ejemplo, desde el 
 
 | Paso | Estado del envío | Qué pasa |
 | :--- | :--- | :--- |
-| El administrador crea el envío (US03) | `CREATED` (Pendiente) | Se emite el OTP y se encola `despacho` para el ESP32: la Peltier se enciende. |
-| La caja detecta tapa cerrada + paquete y se bloquea | `IN_TRANSIT` | El `container-service` lo ve en la sincronización y avisa al `orders-service`. |
+| El administrador crea el envío (US03) | `CREATED` (Pendiente) | Se emite el OTP y se encola `despacho` para el ESP32: la caja espera el pedido. |
+| El infrarrojo detecta el pedido | `CREATED` | La caja activa el electroimán (la tapa aún está abierta). |
+| La tapa se cierra sobre el electroimán | `IN_TRANSIT` | La caja queda bloqueada y arranca la Peltier. El `container-service` lo ve en la sincronización y avisa al `orders-service`. |
 | El repartidor ingresa el OTP (US07) | `IN_TRANSIT` | Se valida en el backend y la orden `otp` llega a la caja por Bluetooth o internet. |
 | Foto de evidencia (US08) | `DELIVERED` | La caja queda `AVAILABLE`. |
 | Cancelación de un envío pendiente | `CANCELLED` | `PATCH /orders/{id}/status`: libera la caja y le envía `cancelar`. |

@@ -275,7 +275,7 @@ app.post('/', h(async (req, res) => {
     call(`${SECURITY_URL}/otp`, { method: 'POST', body: { orderId: order.orderId, smartBoxId } })
   ]);
 
-  // 4. Enviar el despacho al ESP32 de la caja: enciende la Peltier y guarda el OTP para la entrega
+  // 4. Enviar el despacho al ESP32 de la caja: guarda el modo térmico y el OTP para la entrega
   if (otp.ok) {
     await call(`${CONTAINER_URL}/smartboxes/${encodeURIComponent(smartBoxId)}/commands`, {
       method: 'POST',
