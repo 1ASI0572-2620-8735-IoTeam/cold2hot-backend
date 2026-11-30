@@ -57,6 +57,7 @@ services:
     environment:
       - PORT=3003
       - ORDERS_SERVICE_URL=http://orders-service:3005
+      - SECURITY_SERVICE_URL=http://security-service:3004
       - DATABASE_URL=${DATABASE_URL:-}
       - DATABASE_SCHEMA=${DATABASE_SCHEMA:-}
     networks:

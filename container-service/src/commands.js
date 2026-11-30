@@ -80,6 +80,17 @@ function createCommandStore({ now = () => Date.now() } = {}) {
       return { ...cmd };
     },
 
+    /**
+     * true si la caja ya tiene esa orden pendiente o la recibió hace menos de `withinMs`
+     * (todavía no alcanzó a reportar el cambio de estado).
+     */
+    hasRecent(boxId, prefix, withinMs) {
+      const t = now();
+      return expire(boxId).some(
+        (c) => c.command.startsWith(prefix) && (c.status === 'PENDING' || (c.status === 'DELIVERED' && t - Date.parse(c.deliveredAt) < withinMs))
+      );
+    },
+
     /** Últimas órdenes de la caja, la más reciente primero. */
     list(boxId) {
       return [...expire(boxId)].reverse().map((c) => ({ ...c }));
@@ -113,4 +124,13 @@ function createCommandStore({ now = () => Date.now() } = {}) {
   };
 }
 
-module.exports = { createCommandStore, normalizeCommand, ONLINE_WINDOW_MS, DEFAULT_TTL_MS, DISPATCH_TTL_MS };
+/** Orden "despacho" del firmware: temperatura objetivo al centro del rango, dentro de lo que admite la caja. */
+const FIRMWARE_RANGES = { COLD: [0, 20], HOT: [35, 75] };
+function dispatchCommand(profile, otpCode, orderId) {
+  const [lo, hi] = FIRMWARE_RANGES[profile.type];
+  const mid = (Number(profile.minTemperature) + Number(profile.maxTemperature)) / 2;
+  const setpoint = Math.round(Math.min(hi, Math.max(lo, mid)));
+  return `despacho ${profile.type === 'HOT' ? 'calor' : 'frio'} ${setpoint} ${otpCode} ${String(orderId).replace(/^#/, '')}`;
+}
+
+module.exports = { createCommandStore, normalizeCommand, dispatchCommand, ONLINE_WINDOW_MS, DEFAULT_TTL_MS, DISPATCH_TTL_MS };

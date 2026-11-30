@@ -36,7 +36,7 @@ Una vez levantado:
 La suite usa el runner nativo de Node (`node:test`), sin dependencias adicionales (Node 20 o superior).
 
 ```bash
-npm test          # unitarias + integración (58 pruebas)
+npm test          # unitarias + integración (61 pruebas)
 npm run test:unit # solo reglas de negocio puras
 ```
 
@@ -70,7 +70,7 @@ Permiten manejar la SmartBox por internet, sin Bluetooth (por ejemplo, desde el 
 | Foto de evidencia (US08) | `DELIVERED` | La caja queda `AVAILABLE`. |
 | Cancelación de un envío pendiente | `CANCELLED` | `PATCH /orders/{id}/status`: libera la caja y le envía `cancelar`. |
 
-La sincronización también guarda la última señal de la caja (una vez por minuto) y abre la alerta `SENSOR_FAULT` si el DS18B20 deja de responder (US14).
+Si la caja reporta "libre" mientras su envío sigue `CREATED` (se reinició, o el servicio perdió la orden en memoria al redesplegarse), el `container-service` le reenvía el `despacho` con el OTP vigente. La sincronización también guarda la última señal de la caja (una vez por minuto) y abre la alerta `SENSOR_FAULT` si el DS18B20 deja de responder (US14).
 - La caja vuelve a validar el OTP y, con un pedido en ruta, ignora `despacho` y `cancelar`: solo se abre con el código correcto.
 
 ---

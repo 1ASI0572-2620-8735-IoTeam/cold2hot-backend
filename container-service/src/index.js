@@ -12,6 +12,10 @@ const STATUSES = ['AVAILABLE', 'IN_TRANSIT', 'MAINTENANCE', 'DECOMMISSIONED'];
 const MAC_REGEX = /^([0-9A-Fa-f]{2}:){5}([0-9A-Fa-f]{2})$/;
 const LOW_BATTERY_THRESHOLD = 15;
 const ORDERS_URL = process.env.ORDERS_SERVICE_URL || 'http://localhost:3005';
+const SECURITY_URL = process.env.SECURITY_SERVICE_URL || 'http://localhost:3004';
+// Cada cuánto se revisa si una caja perdió su despacho y cuánto se espera a que reporte uno recién entregado
+const REDISPATCH_CHECK_MS = Number(process.env.REDISPATCH_CHECK_MS ?? 10 * 1000);
+const REDISPATCH_RECENT_MS = Number(process.env.REDISPATCH_RECENT_MS ?? 30 * 1000);
 const HEARTBEAT_EVERY_MS = 60 * 1000; // la sincronización es cada 3 s: el latido en la base, cada minuto
 
 const seed = () => ({
@@ -29,7 +33,7 @@ const { pool } = require('./store');
 const repo = pool ? require('./pgrepo') : require('./memrepo');
 
 // Órdenes remotas al ESP32 y estado en vivo de cada caja (en memoria, ver commands.js)
-const { createCommandStore, normalizeCommand } = require('./commands');
+const { createCommandStore, normalizeCommand, dispatchCommand } = require('./commands');
 const commands = createCommandStore();
 
 const ready = repo.init(seed()).then(
@@ -299,6 +303,30 @@ app.post('/devices/sync', h(async (req, res) => {
 const lastBeatAt = new Map(); // boxId -> ms del último latido guardado
 const sensorFault = new Map(); // boxId -> último estado conocido del DS18B20
 const confirmedLoads = new Set(); // envíos ya pasados a IN_TRANSIT
+const redispatchCheckedAt = new Map(); // boxId -> ms de la última revisión
+
+const getJson = async (url) => {
+  const res = await fetch(url, { signal: AbortSignal.timeout(3000) }).catch(() => null);
+  return res && res.ok ? res.json().catch(() => null) : null;
+};
+
+/**
+ * La caja reporta "libre" pero tiene un envío pendiente: le faltó el despacho (las órdenes viven en
+ * memoria y se pierden si el servicio se reinicia, o la caja se reinició antes de cargar). Se le vuelve
+ * a enviar con el OTP vigente del envío.
+ */
+async function redispatchIfLost(boxId) {
+  if (Date.now() - (redispatchCheckedAt.get(boxId) || 0) < REDISPATCH_CHECK_MS) return;
+  redispatchCheckedAt.set(boxId, Date.now());
+  if (commands.hasRecent(boxId, 'despacho ', REDISPATCH_RECENT_MS)) return;
+  const active = await getJson(`${ORDERS_URL}/active`);
+  const order = Array.isArray(active) && active.find((o) => o.smartBoxId === boxId && o.status === 'CREATED');
+  if (!order) return;
+  const otp = await getJson(`${SECURITY_URL}/otp?orderId=${encodeURIComponent(order.orderId)}`);
+  if (!otp || otp.state !== 'ACTIVE') return;
+  commands.enqueue(boxId, dispatchCommand(order.thermalProfile, otp.code, order.orderId), 'orders-service');
+  console.log(`[CONTAINER-SERVICE] Despacho reenviado a ${boxId} para el envío ${order.orderId}`);
+}
 
 async function deviceEffects(boxId, state) {
   // Latido (US14): conexión y última señal, como máximo una vez por minuto
@@ -307,6 +335,8 @@ async function deviceEffects(boxId, state) {
     await repo.heartbeat({ boxId, batteryLevel: 100, threshold: LOW_BATTERY_THRESHOLD }); // la caja va enchufada
   }
   if (!state || typeof state !== 'object') return;
+
+  if (state.state === 'libre') await redispatchIfLost(boxId);
 
   // Falla del sensor de temperatura (US14): el firmware reporta temperature = null
   if ('temperature' in state) {

@@ -3,7 +3,7 @@
  */
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { createCommandStore, normalizeCommand, DEFAULT_TTL_MS, DISPATCH_TTL_MS, ONLINE_WINDOW_MS } = require('../container-service/src/commands');
+const { createCommandStore, normalizeCommand, dispatchCommand, DEFAULT_TTL_MS, DISPATCH_TTL_MS, ONLINE_WINDOW_MS } = require('../container-service/src/commands');
 
 describe('normalizeCommand', () => {
   test('acepta las órdenes del firmware y normaliza espacios y mayúsculas', () => {
@@ -50,6 +50,23 @@ describe('createCommandStore', () => {
     c.advance(DISPATCH_TTL_MS + 1);
     assert.equal(store.sync('SB-1', {}), null);
     assert.equal(store.list('SB-1').filter((x) => x.status === 'EXPIRED').length, 2);
+  });
+
+  test('hasRecent detecta un despacho pendiente o recién entregado', () => {
+    const c = clock();
+    const store = createCommandStore({ now: c.now });
+    assert.equal(store.hasRecent('SB-1', 'despacho ', 30000), false);
+    store.enqueue('SB-1', 'despacho calor 65 123456 C2H-1');
+    assert.equal(store.hasRecent('SB-1', 'despacho ', 30000), true);
+    store.sync('SB-1', {});
+    assert.equal(store.hasRecent('SB-1', 'despacho ', 30000), true);
+    c.advance(30001);
+    assert.equal(store.hasRecent('SB-1', 'despacho ', 30000), false);
+  });
+
+  test('dispatchCommand apunta al centro del rango dentro de lo que admite la caja', () => {
+    assert.equal(dispatchCommand({ type: 'HOT', minTemperature: 55, maxTemperature: 75 }, '123456', '#C2H-9'), 'despacho calor 65 123456 C2H-9');
+    assert.equal(dispatchCommand({ type: 'COLD', minTemperature: -16, maxTemperature: -8 }, '123456', 'C2H-9'), 'despacho frio 0 123456 C2H-9');
   });
 
   test('limita las órdenes pendientes por caja', () => {

@@ -59,7 +59,10 @@ async function startBackend() {
     CONTAINER_DATA_FILE: path.join(dataDir, 'container.json'),
     SECURITY_DATA_FILE: path.join(dataDir, 'security.json'),
     ORDERS_DATA_FILE: path.join(dataDir, 'orders.json'),
-    JWT_SECRET: 'test-secret'
+    JWT_SECRET: 'test-secret',
+    // sin esperas para probar el reenvío del despacho
+    REDISPATCH_CHECK_MS: '0',
+    REDISPATCH_RECENT_MS: '0'
   });
 
   const child = spawn(process.execPath, ['index.js'], { cwd: ROOT, env, stdio: ['ignore', 'ignore', 'inherit'] });
