@@ -26,6 +26,10 @@ const seed = () => ({
 const { pool } = require('./store');
 const repo = pool ? require('./pgrepo') : require('./memrepo');
 
+// Órdenes remotas al ESP32 y estado en vivo de cada caja (en memoria, ver commands.js)
+const { createCommandStore, normalizeCommand } = require('./commands');
+const commands = createCommandStore();
+
 const ready = repo.init(seed()).then(
   (msg) => console.log(`[CONTAINER-SERVICE] ${pool ? 'PostgreSQL' : 'Persistencia local'}: ${msg}`),
   (e) => {
@@ -128,6 +132,42 @@ const swaggerDocument = {
     },
     '/alerts': {
       get: { summary: 'Alertas de batería baja generadas por este servicio', responses: { 200: { description: 'Alertas' } } }
+    },
+    '/smartboxes/{boxId}/commands': {
+      get: { summary: 'Últimas órdenes remotas de la caja y su estado (PENDING, DELIVERED, EXPIRED)', parameters: boxIdParam, responses: { 200: { description: 'Órdenes' }, 404: { description: 'Caja no encontrada' } } },
+      post: {
+        summary: 'Encolar una orden para el ESP32 (la recoge en su siguiente sincronización)',
+        parameters: boxIdParam,
+        requestBody: json({
+          type: 'object',
+          required: ['command'],
+          properties: {
+            command: {
+              type: 'string',
+              example: 'peltier frio 0',
+              description: 'peltier <frio|calor|off> [temp] · otp <código> · despacho <frio|calor> <temp> <otp> [pedido] · cancelar · estado · silencio'
+            }
+          }
+        }),
+        responses: { 201: { description: 'Orden encolada' }, 400: { description: 'Orden no permitida' }, 404: { description: 'Caja no encontrada' }, 429: { description: 'Demasiadas órdenes pendientes' } }
+      }
+    },
+    '/smartboxes/{boxId}/live': {
+      get: { summary: 'Último estado reportado por el ESP32 y si está en línea (sincronizó en los últimos 15 s)', parameters: boxIdParam, responses: { 200: { description: 'Estado en vivo' }, 404: { description: 'Caja no encontrada' } } }
+    },
+    '/devices/sync': {
+      post: {
+        summary: 'Sincronización del ESP32: reporta su estado y recibe la orden pendiente más antigua',
+        requestBody: json({
+          type: 'object',
+          required: ['boxId'],
+          properties: {
+            boxId: { type: 'string', example: 'SB-022' },
+            state: { type: 'object', example: { temperature: 24.5, lidOpen: false, packagePresent: true, locked: true, state: 'en_ruta', peltier: 'enfriando' } }
+          }
+        }),
+        responses: { 200: { description: 'commandId y command (null si no hay órdenes)' }, 404: { description: 'Caja no encontrada' } }
+      }
     }
   }
 };
@@ -211,6 +251,44 @@ app.patch('/alerts/:alertId/resolve', h(async (req, res) => {
   const alert = await repo.resolveAlert(req.params.alertId);
   if (!alert) return res.status(404).json({ error: 'Alerta no encontrada' });
   res.json(alert);
+}));
+
+// Órdenes remotas al ESP32
+app.get('/smartboxes/:boxId/commands', h(async (req, res) => {
+  const box = await repo.find(req.params.boxId);
+  if (!box) return res.status(404).json({ error: 'SmartBox no encontrada' });
+  res.json(commands.list(box.boxId));
+}));
+
+app.post('/smartboxes/:boxId/commands', h(async (req, res) => {
+  const box = await repo.find(req.params.boxId);
+  if (!box) return res.status(404).json({ error: 'SmartBox no encontrada' });
+  const command = normalizeCommand(req.body?.command);
+  if (!command) {
+    return res.status(400).json({ error: 'Orden no permitida. Usa: peltier <frio|calor|off> [temp], otp <código>, despacho <frio|calor> <temp> <otp> [pedido], cancelar, estado o silencio' });
+  }
+  try {
+    res.status(201).json(commands.enqueue(box.boxId, command, req.body?.source === 'orders-service' ? 'orders-service' : 'app'));
+  } catch (e) {
+    if (e.code === 'QUEUE_FULL') return res.status(429).json({ error: e.message });
+    throw e;
+  }
+}));
+
+app.get('/smartboxes/:boxId/live', h(async (req, res) => {
+  const box = await repo.find(req.params.boxId);
+  if (!box) return res.status(404).json({ error: 'SmartBox no encontrada' });
+  res.json(commands.live(box.boxId));
+}));
+
+// El ESP32 llama cada pocos segundos: reporta su estado y recoge la siguiente orden
+app.post('/devices/sync', h(async (req, res) => {
+  const { boxId, state } = req.body || {};
+  if (!boxId) return res.status(400).json({ error: 'boxId requerido' });
+  const box = await repo.find(boxId);
+  if (!box) return res.status(404).json({ error: 'SmartBox no encontrada' });
+  const next = commands.sync(box.boxId, state);
+  res.json({ commandId: next ? next.commandId : null, command: next ? next.command : null });
 }));
 
 app.get('/health', (req, res) => {
