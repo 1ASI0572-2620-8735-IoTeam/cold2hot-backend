@@ -9,6 +9,17 @@ const { startBackend, uid, randomMac } = require('./helpers');
 let backend;
 let api;
 
+// Los efectos de la sincronización del ESP32 son asíncronos: reintenta hasta que la condición se cumpla.
+async function eventually(fn, { timeout = 5000, interval = 100 } = {}) {
+  const start = Date.now();
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (Date.now() - start > timeout) throw new Error('La condición no se cumplió a tiempo');
+    await new Promise((r) => setTimeout(r, interval));
+  }
+}
+
 before(async () => {
   backend = await startBackend();
   api = backend.api;
@@ -237,6 +248,58 @@ describe('Órdenes remotas al ESP32 y estado en vivo', () => {
   });
 });
 
+describe('Ciclo del envío y estado del dispositivo (US03, US14)', () => {
+  const newBox = async () => {
+    const box = await api('POST', '/api/v1/containers/smartboxes', { body: { serialNumber: `SN-${uid()}`, macAddress: randomMac(), maxWeightKg: 10 } });
+    await api('POST', '/api/v1/containers/devices/heartbeat', { body: { boxId: box.data.boxId, batteryLevel: 90 } });
+    return box.data.boxId;
+  };
+
+  test('un envío pendiente se puede cancelar: libera la caja y le avisa al ESP32', async () => {
+    const boxId = await newBox();
+    const created = await api('POST', '/api/v1/orders', {
+      body: { customerName: 'Cancelar', deliveryAddress: 'Calle 2', smartBoxId: boxId, operatorId: 'OP-1', thermalProfile: { type: 'COLD' } }
+    });
+    const id = created.data.orderId;
+    assert.equal((await api('PATCH', `/api/v1/orders/${id}/status`, { body: { status: 'VOLANDO' } })).status, 400);
+    const cancelled = await api('PATCH', `/api/v1/orders/${id}/status`, { body: { status: 'CANCELLED' } });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.data.status, 'CANCELLED');
+    assert.equal((await api('PATCH', `/api/v1/orders/${id}/status`, { body: { status: 'IN_TRANSIT' } })).status, 409);
+    assert.equal((await api('GET', `/api/v1/containers/smartboxes/${boxId}`)).data.status, 'AVAILABLE');
+    const commands = (await api('GET', `/api/v1/containers/smartboxes/${boxId}/commands`)).data.map((c) => c.command);
+    assert.ok(commands.includes('cancelar'));
+  });
+
+  test('US14: si el DS18B20 deja de responder se abre una alerta SENSOR_FAULT y se cierra al volver', async () => {
+    const boxId = await newBox();
+    await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { temperature: null } } });
+    const open = await eventually(async () => {
+      const { data } = await api('GET', '/api/v1/containers/alerts');
+      return data.find((a) => a.boxId === boxId && a.type === 'SENSOR_FAULT' && !a.resolved);
+    });
+    assert.equal(open.severity, 'CRITICAL');
+    assert.match(open.message, /DS18B20/);
+
+    await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state: { temperature: 24.1 } } });
+    await eventually(async () => {
+      const { data } = await api('GET', '/api/v1/containers/alerts');
+      return !data.some((a) => a.boxId === boxId && a.type === 'SENSOR_FAULT' && !a.resolved);
+    });
+  });
+
+  test('US14: la sincronización del ESP32 actualiza la última señal de la caja', async () => {
+    const box = await api('POST', '/api/v1/containers/smartboxes', { body: { serialNumber: `SN-${uid()}`, macAddress: randomMac(), maxWeightKg: 10 } });
+    assert.equal(box.data.lastHeartbeat ?? null, null);
+    await api('POST', '/api/v1/containers/devices/sync', { body: { boxId: box.data.boxId, state: { temperature: 22 } } });
+    const detail = await eventually(async () => {
+      const { data } = await api('GET', `/api/v1/containers/smartboxes/${box.data.boxId}`);
+      return data.lastHeartbeat ? data : null;
+    });
+    assert.equal(detail.isOnline, true);
+  });
+});
+
 describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03, US04, US05, US07, US09, US16, US17)', () => {
   let boxId;
   let orderId;
@@ -263,7 +326,7 @@ describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03
     assert.equal((await api('POST', '/api/v1/orders', { body: { ...base, smartBoxId: 'NO-EXISTE', thermalProfile: { type: 'HOT' } } })).status, 404);
   });
 
-  test('US03: crea un envío caliente, asigna la caja y emite un OTP de 6 dígitos', async () => {
+  test('US03: crea un envío caliente "Pendiente", asigna la caja y emite un OTP de 6 dígitos', async () => {
     const { status, data } = await api('POST', '/api/v1/orders', {
       body: {
         customerName: 'Ana Prueba',
@@ -275,7 +338,7 @@ describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03
       }
     });
     assert.equal(status, 201);
-    assert.equal(data.status, 'IN_TRANSIT');
+    assert.equal(data.status, 'CREATED');
     assert.match(data.otp.code, /^\d{6}$/);
     assert.deepEqual(data.warnings, []);
     orderId = String(data.orderId).replace(/^#/, '');
@@ -292,6 +355,16 @@ describe('Flujo de entrega: envío, OTP, telemetría, alertas y auditoría (US03
     assert.equal(dispatch.command, `despacho calor 65 ${otp} ${orderId}`);
     assert.equal(dispatch.source, 'orders-service');
     assert.equal(dispatch.status, 'PENDING');
+  });
+
+  test('cuando la caja reporta que se bloqueó con el pedido, el envío pasa a IN_TRANSIT', async () => {
+    const state = { temperature: 61.5, lidOpen: false, packagePresent: true, locked: true, state: 'en_ruta', shipmentId: orderId };
+    assert.equal((await api('POST', '/api/v1/containers/devices/sync', { body: { boxId, state } })).status, 200);
+    const order = await eventually(async () => {
+      const { data } = await api('GET', `/api/v1/orders/${orderId}`);
+      return data.status === 'IN_TRANSIT' ? data : null;
+    });
+    assert.equal(order.status, 'IN_TRANSIT');
   });
 
   test('US03: no permite un segundo envío con la misma caja', async () => {

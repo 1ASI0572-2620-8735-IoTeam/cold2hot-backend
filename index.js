@@ -29,7 +29,7 @@ const telemetryProcess = fork(path.join(__dirname, 'telemetry-service', 'src', '
 
 // 3. Iniciar Microservicio de Contenedores SmartBox y Dispositivos
 const containerProcess = fork(path.join(__dirname, 'container-service', 'src', 'index.js'), [], {
-  env: { ...process.env, PORT: CONTAINER_PORT }
+  env: { ...process.env, PORT: CONTAINER_PORT, ORDERS_SERVICE_URL: `http://127.0.0.1:${ORDERS_PORT}` }
 });
 
 // 4. Iniciar Microservicio de Acceso y Seguridad

@@ -20,7 +20,7 @@ const MAX_LENGTH = 80;
 const MAX_PENDING_PER_BOX = 10;
 const HISTORY_PER_BOX = 20;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
-const DISPATCH_TTL_MS = 15 * 60 * 1000; // la caja puede encenderse un rato después de crear el envío
+const DISPATCH_TTL_MS = 60 * 60 * 1000; // la caja puede encenderse un rato después de crear el envío
 const ONLINE_WINDOW_MS = 15 * 1000;
 
 /** Normaliza la orden (espacios y minúsculas en el verbo) o devuelve null si no es válida. */

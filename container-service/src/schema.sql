@@ -25,6 +25,10 @@ create table if not exists container_alerts (
   last_seen_at   timestamptz not null default now(),
   resolved_at    timestamptz
 );
+-- Alertas del dispositivo: batería baja y falla del sensor de temperatura (US14)
+alter table container_alerts add column if not exists message text;
+alter table container_alerts drop constraint if exists container_alerts_type_check;
+alter table container_alerts add constraint container_alerts_type_check check (type in ('LOW_BATTERY', 'SENSOR_FAULT'));
 -- Una sola alerta abierta por caja y tipo
 create unique index if not exists container_alerts_one_open on container_alerts (box_id, type) where not resolved;
 

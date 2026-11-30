@@ -11,6 +11,8 @@ app.use(express.json());
 const STATUSES = ['AVAILABLE', 'IN_TRANSIT', 'MAINTENANCE', 'DECOMMISSIONED'];
 const MAC_REGEX = /^([0-9A-Fa-f]{2}:){5}([0-9A-Fa-f]{2})$/;
 const LOW_BATTERY_THRESHOLD = 15;
+const ORDERS_URL = process.env.ORDERS_SERVICE_URL || 'http://localhost:3005';
+const HEARTBEAT_EVERY_MS = 60 * 1000; // la sincronización es cada 3 s: el latido en la base, cada minuto
 
 const seed = () => ({
   smartboxes: [
@@ -289,7 +291,48 @@ app.post('/devices/sync', h(async (req, res) => {
   if (!box) return res.status(404).json({ error: 'SmartBox no encontrada' });
   const next = commands.sync(box.boxId, state);
   res.json({ commandId: next ? next.commandId : null, command: next ? next.command : null });
+  // Efectos de la sincronización: no frenan la respuesta al ESP32
+  deviceEffects(box.boxId, state).catch((e) => console.error('[CONTAINER-SERVICE] Sincronización:', e.message));
 }));
+
+// Lo que la caja reporta se refleja en el resto de la plataforma
+const lastBeatAt = new Map(); // boxId -> ms del último latido guardado
+const sensorFault = new Map(); // boxId -> último estado conocido del DS18B20
+const confirmedLoads = new Set(); // envíos ya pasados a IN_TRANSIT
+
+async function deviceEffects(boxId, state) {
+  // Latido (US14): conexión y última señal, como máximo una vez por minuto
+  if (Date.now() - (lastBeatAt.get(boxId) || 0) >= HEARTBEAT_EVERY_MS) {
+    lastBeatAt.set(boxId, Date.now());
+    await repo.heartbeat({ boxId, batteryLevel: 100, threshold: LOW_BATTERY_THRESHOLD }); // la caja va enchufada
+  }
+  if (!state || typeof state !== 'object') return;
+
+  // Falla del sensor de temperatura (US14): el firmware reporta temperature = null
+  if ('temperature' in state) {
+    const faulty = state.temperature === null;
+    if (sensorFault.get(boxId) !== faulty) {
+      sensorFault.set(boxId, faulty);
+      if (faulty) {
+        await repo.raiseAlert({ boxId, type: 'SENSOR_FAULT', severity: 'CRITICAL', message: `SmartBox ${boxId}: el sensor de temperatura DS18B20 no responde; la Peltier se apagó por seguridad.` });
+      } else {
+        await repo.closeAlerts(boxId, 'SENSOR_FAULT');
+      }
+    }
+  }
+
+  // Carga confirmada: la caja se bloqueó con el pedido dentro -> el envío pasa a "En ruta"
+  const orderId = String(state.shipmentId || '').replace(/^#/, '');
+  if (state.state === 'en_ruta' && orderId && orderId !== 'UNASSIGNED' && !confirmedLoads.has(orderId)) {
+    const res = await fetch(`${ORDERS_URL}/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'IN_TRANSIT' }),
+      signal: AbortSignal.timeout(3000)
+    }).catch(() => null);
+    if (res && (res.ok || res.status === 404 || res.status === 409)) confirmedLoads.add(orderId);
+  }
+}
 
 app.get('/health', (req, res) => {
   res.json({ service: 'container-service', status: 'UP', timestamp: new Date().toISOString() });
